@@ -15,6 +15,12 @@ export class BadRequestError extends AppError {
   }
 }
 
+export class ForbiddenError extends AppError {
+  constructor(message = 'Operación no permitida') {
+    super(message, HTTP_STATUS.FORBIDDEN)
+  }
+}
+
 export class NotFoundError extends AppError {
   constructor(message = 'Recurso no encontrado') {
     super(message, HTTP_STATUS.NOT_FOUND)

@@ -12,7 +12,9 @@ const userSchema = new mongoose.Schema(
       type: String,
       enum: Object.values(USER_ROLES),
       default: USER_ROLES.USER
-    }
+    },
+    // true = creado por el módulo de mocking (permite borrarlo sin tocar datos reales)
+    isMock: { type: Boolean, default: false }
   },
   { timestamps: true }
 )

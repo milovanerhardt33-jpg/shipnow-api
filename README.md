@@ -1,8 +1,8 @@
 # ShipNow API
 
-API inicial de **ShipNow** (Backend III · Pre-entrega Módulo 1), organizada con una arquitectura profesional por capas **Controller → Service → Repository**, con configuración de entorno validada al arranque.
+API de **ShipNow** (Backend III · Pre-entrega Módulo 1 y Módulo 2: mocking), organizada con una arquitectura profesional por capas **Controller → Service → Repository**, con configuración de entorno validada al arranque.
 
-Stack: Node.js (ESM) · Express 5 · MongoDB + Mongoose · dotenv · bcryptjs.
+Stack: Node.js (ESM) · Express 5 · MongoDB + Mongoose · dotenv · bcryptjs · @faker-js/faker.
 
 ## Cómo correrlo localmente
 
@@ -50,6 +50,9 @@ Faltan variables de entorno obligatorias: MONGODB_URI. Copiá .env.example como 
 | GET | `/api/users` | Lista usuarios (sin contraseñas) |
 | GET | `/api/users/:id` | Detalle de un usuario |
 | POST | `/api/users` | Crea un usuario (`firstName`, `lastName`, `email`, `password`, `role?`) |
+| GET | `/api/orders` | Lista pedidos (con el cliente poblado) |
+| GET | `/api/deliveries` | Lista entregas (con pedido y repartidor poblados) |
+| — | `/api/mocks/...` | Datos simulados y carga de datos de prueba (ver más abajo) |
 
 Todas las respuestas usan el formato `{ "status": "success", "payload": ... }` y los errores `{ "status": "error", "message": "..." }` con el código HTTP correspondiente (400, 404, 409, 500).
 
@@ -61,19 +64,107 @@ curl -X POST http://localhost:8080/api/products \
   -d '{"name":"Caja mediana","price":2500,"stock":10}'
 ```
 
+## Mocking y carga de datos de prueba (`/api/mocks`)
+
+El módulo genera datos simulados (con [Faker](https://fakerjs.dev), en español) para **usuarios, repartidores, pedidos y entregas**, sin cargarlos a mano. Hay dos modos:
+
+- **GET** → devuelve datos simulados y **no guarda nada** en la base.
+- **POST / DELETE** → modifican MongoDB de forma **controlada** (ver reglas abajo).
+
+### Modelo de datos y relaciones
+
+| Entidad | Campos principales | Valores válidos (constantes) |
+|---|---|---|
+| **Usuario** (`users`) | `firstName`, `lastName`, `email`, `role` | `USER_ROLES`: `user` (cliente), `courier` (repartidor), `admin` |
+| **Pedido** (`orders`) | `user`, `origin`, `destination`, `packageWeightKg`, `price`, `status`, `priority` | `ORDER_STATUS`: `pending`, `assigned`, `in_transit`, `delivered`, `cancelled` · `ORDER_PRIORITY`: `low`, `medium`, `high`, `urgent` |
+| **Entrega** (`deliveries`) | `order`, `courier`, `status`, `assignedAt`, `deliveredAt` | `DELIVERY_STATUS`: `unassigned`, `assigned`, `in_transit`, `delivered` |
+
+Un **repartidor es un usuario con rol `courier`** (no hay un modelo aparte). Todos los valores salen de `src/constants/index.js`; no hay strings escritos a mano.
+
+Reglas de coherencia que respeta el generador:
+- Cada **pedido** pertenece a un usuario con rol `user`.
+- Cada **entrega** pertenece a un pedido existente (una por pedido).
+- La entrega acompaña el estado del pedido: `pending → unassigned` (sin repartidor), `assigned → assigned`, `in_transit → in_transit`, `delivered → delivered`.
+- Solo las entregas **ya asignadas** tienen repartidor, y siempre es un usuario con rol `courier`.
+- Los pedidos `cancelled` **no tienen entrega**.
+- `deliveredAt` nunca es anterior a `assignedAt`.
+- Si no hay repartidores, los pedidos quedan solo en `pending` o `cancelled`.
+
+### Endpoints
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| GET | `/api/mocks/users?qty=2` | Usuarios simulados (mezcla de clientes y repartidores). Opcional: `role=user\|courier\|admin` |
+| GET | `/api/mocks/couriers?qty=3` | Repartidores simulados (rol `courier`) |
+| GET | `/api/mocks/orders?qty=5` | Pedidos simulados (ya relacionados con usuarios simulados) |
+| GET | `/api/mocks/deliveries?qty=5` | Entregas simuladas (una por pedido no cancelado) |
+| GET | `/api/mocks/dataset?users=5&couriers=2&orders=10` | Dataset completo y relacionado: `{ users, couriers, orders, deliveries }` |
+| POST | `/api/mocks/seed?qty=10` | **Inserta** `qty` usuarios en MongoDB y responde `{ "insertados": 10, "coleccion": "users" }` |
+| POST | `/api/mocks/seed/dataset?users=5&couriers=2&orders=10` | **Inserta** un dataset relacionado (usuarios y repartidores → pedidos → entregas) |
+| DELETE | `/api/mocks/seed` | **Borra solo** los datos de prueba (los marcados con `isMock: true`) |
+
+Parámetros: `qty` vale 10 por defecto, y todas las cantidades van de 1 a **100** (en `users`, `couriers` y `orders` del dataset se admite 0). Un valor inválido responde `400`. Los GET de pedidos y entregas generan por detrás los usuarios y repartidores necesarios, así que los ids de referencia son coherentes dentro de cada respuesta.
+
+### Cómo probarlo
+
+1. Levantá el servidor (`npm run dev`) con el `.env` configurado.
+2. Datos simulados, sin tocar la base:
+   ```bash
+   curl "http://localhost:8080/api/mocks/users?qty=2"
+   curl "http://localhost:8080/api/mocks/dataset?users=3&couriers=2&orders=6"
+   ```
+   Ejemplo de respuesta de `users?qty=2`:
+   ```json
+   [
+     { "_id": "6759...", "firstName": "Ana", "lastName": "Pérez", "email": "ana.perez.k3x9a@test.com", "role": "user", "isMock": true },
+     { "_id": "6759...", "firstName": "Luis", "lastName": "Gómez", "email": "luis.gomez.q8w2d@test.com", "role": "courier", "isMock": true }
+   ]
+   ```
+3. Cargar datos de prueba en MongoDB:
+   ```bash
+   curl -X POST "http://localhost:8080/api/mocks/seed?qty=10"
+   # → { "insertados": 10, "coleccion": "users" }
+
+   curl -X POST "http://localhost:8080/api/mocks/seed/dataset?users=5&couriers=2&orders=10"
+   # → { "insertados": 25, "colecciones": { "users": 7, "orders": 10, "deliveries": 8 } }
+   ```
+   Para ver lo cargado: `GET /api/users`, `GET /api/orders` y `GET /api/deliveries` (o MongoDB Atlas / Compass).
+4. Limpiar cuando termines: `curl -X DELETE http://localhost:8080/api/mocks/seed`
+
+En PowerShell conviene usar `curl.exe` (o `Invoke-RestMethod`), porque `curl` es un alias de otro comando. También funcionan desde Postman.
+
+### Carga controlada: qué la limita
+
+- **Bloqueada en producción:** con `NODE_ENV=production`, `POST` y `DELETE` responden `403`. Los `GET` siguen funcionando porque no tocan la base.
+- **Cantidades acotadas** (máximo 100 por request) y validadas antes de generar nada.
+- **Todo lo creado queda marcado** con `isMock: true`; el `DELETE` borra solo eso y nunca toca datos reales.
+- **Contraseña de los usuarios de prueba:** todos se guardan con `Test1234` (hasheada con bcrypt, nunca en texto plano ni en las respuestas).
+- Los `GET` nunca llaman a la base de datos.
+
+### Cómo está repartido el módulo en capas
+
+| Capa | Archivo | Responsabilidad |
+|---|---|---|
+| Router | `routes/mock.routes.js` | Solo conecta cada path con su método del Controller |
+| Controller | `controllers/mock.controller.js` | Lee la query, llama al Service y responde con el status adecuado |
+| Service | `services/mock.service.js` | Valida cantidades, arma datos **relacionados y coherentes**, aplica el bloqueo en producción y orquesta la inserción |
+| Factories | `utils/mock.factories.js` | Funciones puras que generan **una** entidad con la forma de su modelo (sin base de datos ni HTTP) |
+| Repository | `repositories/{user,order,delivery}.repository.js` | `insertMany` y `deleteMocks`: el único lugar que usa Mongoose |
+| Modelos | `models/{user,order,delivery}.model.js` | Solo esquemas |
+
 ## Estructura
 
 ```
 src/
 ├── config/          env.config.js (valida el entorno) · database.js (conexión a MongoDB)
 ├── constants/       roles, estados de producto y códigos HTTP (Object.freeze)
-├── models/          solo esquemas de Mongoose
+├── models/          solo esquemas de Mongoose (user, product, order, delivery)
 ├── repositories/    único lugar que conoce Mongoose/MongoDB
 ├── services/        lógica de negocio
 ├── controllers/     única puerta de entrada HTTP (req/res)
 ├── routes/          solo conectan el path con el método del Controller
 ├── middlewares/     manejo central de errores
-├── utils/           errores con código HTTP (AppError y derivados)
+├── utils/           errores con código HTTP · mock.factories.js (generadores de datos simulados)
 ├── app.js           arma Express
 └── server.js        arranque: valida entorno → conecta DB → escucha
 ```
@@ -98,7 +189,7 @@ Si mañana cambia la base de datos, solo se toca el Repository; si cambia una re
 - **Constantes en vez de strings sueltos**: `USER_ROLES`, `PRODUCT_STATUS` y `HTTP_STATUS` en `src/constants/index.js`.
 - **Errores**: los Services lanzan `BadRequestError`, `NotFoundError` o `ConflictError`; un middleware central los convierte en respuesta. Los errores inesperados devuelven un 500 genérico y el detalle solo se registra en el servidor. Express 5 captura las promesas rechazadas de los handlers `async`, por eso los Controllers no necesitan `try/catch`.
 - **bcryptjs** (JavaScript puro) en lugar de `bcrypt` para evitar problemas de compilación nativa al instalar.
-- **Tests** (`npm test`): validación del entorno, endpoints con un almacén en memoria en lugar de los Repositories, y los Repositories con los métodos de Mongoose reemplazados.
+- **Tests** (`npm test`): validación del entorno, endpoints con un almacén en memoria en lugar de los Repositories, los Repositories con los métodos de Mongoose reemplazados y el módulo de mocking (relaciones, constantes, validación contra los esquemas reales, bloqueo en producción).
 
 ## Link del repositorio
 
